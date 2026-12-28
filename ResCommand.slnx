@@ -1,3 +1,154 @@
-<Solution>
-  <Project Path="ResCommand/ResCommand.csproj" />
-</Solution>
+using CommandSystem;
+using Exiled.API.Enums;
+using Exiled.API.Features;
+using Exiled.API.Interfaces;
+using PlayerRoles;
+using RemoteAdmin;
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using System.Numerics;
+using System.Windows.Input;
+using UnityEngine;
+
+namespace ResCommand
+{
+    public class Config : IConfig
+    {
+        public bool IsEnabled { get; set; } = true;
+
+        public bool Debug { get; set; } = false;
+
+        public int WindowSeconds { get; set; } = 300;
+
+        public int MaxUsesPerRound { get; set; } = 999;
+
+        public RoleTypeId RespawnRole { get; set; } = RoleTypeId.ClassD;
+
+        public bool BlockDuringWarhead { get; set; } = true;
+
+        public string SuccessMessage { get; set; } = "<color=#00FF7F>Вы возродились!</color>";
+
+        public string WindowEndedMessage { get; set; } = "<color=#FF5555>Время на .res истекло.</color>";
+
+        public string LimitMessage { get; set; } = "<color=#FF5555>Вы исчерпали лимит .res.</color>";
+
+        public string AliveMessage { get; set; } = "<color=#FFAA00>Вы ещё живы.</color>";
+
+        public string NoRoundMessage { get; set; } = "<color=#FFAA00>Раунд ещё не начался.</color>";
+
+        public string WarheadMessage { get; set; } = "<color=#FF5555>Боеголовка уже запущена.</color>";
+
+        public ushort MessageDuration { get; set; } = 5;
+
+        public string CommandSuccessResponse { get; set; } = "Возрождение выполнено.";
+
+        public string CommandFailResponse { get; set; } = "Возрождение недоступно.";
+    }
+
+    public class Plugin : Plugin<Config>
+    {
+        public override string Name => "ResCommand";
+        public override string Author => "Avysmorfas";
+        public override Version Version => new Version(1, 1, 0);
+
+        private readonly Dictionary<string, int> _uses = new Dictionary<string, int>();
+
+        public override void OnEnabled()
+        {
+            Exiled.Events.Handlers.Server.RoundStarted += OnRoundStarted;
+            base.OnEnabled();
+        }
+
+        public override void OnDisabled()
+        {
+            Exiled.Events.Handlers.Server.RoundStarted -= OnRoundStarted;
+            base.OnDisabled();
+        }
+
+        private void OnRoundStarted()
+        {
+            _uses.Clear();
+        }
+
+        public bool TryUseRes(Player player)
+        {
+            if (player == null || !player.IsConnected)
+                return false;
+
+            if (!Round.IsStarted)
+            {
+                player.ShowHint(Config.NoRoundMessage, Config.MessageDuration);
+                return false;
+            }
+
+            if (Round.ElapsedTime.TotalSeconds > Config.WindowSeconds)
+            {
+                player.ShowHint(Config.WindowEndedMessage, Config.MessageDuration);
+                return false;
+            }
+
+            if (Config.BlockDuringWarhead && Warhead.IsDetonated)
+            {
+                player.ShowHint(Config.WarheadMessage, Config.MessageDuration);
+                return false;
+            }
+
+            if (player.IsAlive)
+            {
+                player.ShowHint(Config.AliveMessage, Config.MessageDuration);
+                return false;
+            }
+
+            _uses.TryGetValue(player.UserId, out int used);
+            if (used >= Config.MaxUsesPerRound)
+            {
+                player.ShowHint(Config.LimitMessage, Config.MessageDuration);
+                return false;
+            }
+
+            _uses[player.UserId] = used + 1;
+
+            player.Role.Set(Config.RespawnRole, SpawnReason.ForceClass, RoleSpawnFlags.All);
+            player.ShowHint(Config.SuccessMessage, Config.MessageDuration);
+            Log.Info($"[ResCommand] {player.Nickname} ({player.UserId}) использовал .res (использование {used + 1}/{Config.MaxUsesPerRound}).");
+            return true;
+        }
+    }
+
+    [CommandHandler(typeof(ClientCommandHandler))]
+    public class ResCommand : CommandSystem.ICommand
+    {
+        public string Command => "res";
+        public string[] Aliases => new[] { "respawn", "revive" };
+        public string Description => "Возрождает вас (если вы мертвы) в первые 5 минут раунда.";
+
+        public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response)
+        {
+            if (!(sender is PlayerCommandSender playerSender))
+            {
+                response = "Команда доступна только игрокам.";
+                return false;
+            }
+
+            Player player = Player.Get(playerSender.ReferenceHub);
+            if (player == null)
+            {
+                response = "Не удалось получить объект игрока.";
+                return false;
+            }
+
+            Plugin plugin = (Plugin)Exiled.Loader.Loader.Plugins.FirstOrDefault(p => p is Plugin);
+            if (plugin == null)
+            {
+                response = "Плагин ResCommand не загружен.";
+                return false;
+            }
+
+            bool ok = plugin.TryUseRes(player);
+            response = ok ? plugin.Config.CommandSuccessResponse : plugin.Config.CommandFailResponse;
+            return true;
+        }
+    }
+}
